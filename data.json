@@ -1,0 +1,13 @@
+{
+  "fullScanEnabled": true,
+  "fullScanIntervalSec": 30,
+  "excludedPaths": [],
+  "includedPaths": [],
+  "notifyOnChanges": true,
+  "notifyIntervalSec": 3,
+  "massDeleteGuardPct": 9,
+  "debugLog": false,
+  "debugLogIntervalSec": 10,
+  "language": "zh",
+  "showStatusBar": false
+}

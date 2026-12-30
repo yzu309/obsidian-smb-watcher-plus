@@ -1,5 +1,5 @@
 ---
-版本号: 0.1.17
+版本号: 0.1.18
 cssclasses:
   - indent
   - none
@@ -14,7 +14,7 @@ aliases:
 
 ## 【必须通读】一、开工必读
 
-### 1. 通用工作纪律
+### 1. 工作纪律
 
 1. 先讨论清楚再动代码：判定改动涉及换路线、改架构、新增能力、影响面超出点名范围，或自己拿不准轻重的，停下来与用户讨论，最终是否重大由用户决定；枝末细节与调试暴露的缺陷直接改完汇报。
 2. 变更记录每条把问题、根因、改动、影响四要素记全，不许为省字丢线索，旧记录原文不删。
@@ -40,17 +40,14 @@ aliases:
 1. **单向对账，磁盘是唯一权威，插件不写文件内容**：插件只调用 reconcileFile 把磁盘状态灌进 Obsidian 内存，不写文件、不判断新旧、不做内容合并；磁盘被旧版本写回时它也会照盘同步成旧内容，把回退扩散到各端，防回退靠 git。
 2. **reconcile 判据是 mtime 取整加 size 双项**：只比 mtime 会被网络盘时间粒度骗，只比 size 会漏同长度改动，两项任一不符才动。
 3. **mass-deletion guard**：单轮全扫消失文件占比超 `massDeleteGuardPct`（默认 9%）即整轮跳过，防网络挂载断开被当成「文件全删了」；确认真删用命令「立即扫描整个库（忽略大批量删除保护）」。
-4. **跳过集**：路径任一段以 `.` 开头的目录（`.obsidian`、`.git`、`.tandem-comments` 等）与 `excludedPaths` 永不进对账。Obsidian 的 `adapter.files` 与 `vault.getFiles()` 本来就不收录点开头路径（2026-12-30 本机读数：adapter 信念集 3312 键里隐藏路径 0 条），对隐藏路径调 `reconcileFile` 没有作用对象；插件代码与 `data.json` 更要排除，两台机器跑着不同版本的插件时，把新版本的代码或数据格式同步给还在用旧版本的另一端，只会让旧版本按旧格式写回、把新格式覆盖掉。
+4. **跳过集**：路径任一段以 `.` 开头的目录（`.obsidian`、`.git`、`.tandem-comments` 等）与 `excludedPaths` 永不进对账；只有写进设置项「手动纳入目录」的才例外。Obsidian 的 `adapter.files` 与 `vault.getFiles()` 本来就不收录点开头路径，对它们调 `reconcileFile` 没有作用对象。排除隐藏目录的理由是跨机版本不一致：一端已重载成新版本插件、另一端还在跑旧版本，此时把 `.obsidian/plugins` 纳入同步，旧版本会按旧格式写回 `data.json` 与插件代码，把新版本的数据覆盖掉；插件自己的数据文件通常由插件用 `adapter.read` 直读磁盘，本来就跟盘走，不需要靠同步解决；把数据读进内存缓存的插件（如 `tandem-comments-better` 的 `sourceCache`）要修的是它自己的缓存失效，本插件补不了那一层。
 5. **`reconcileFile` 是 Obsidian 内部 API**：onload 时探测不到即自我禁用并 Notice，升级 Obsidian 后先确认该 API 还在。
 6. **文件判断用 `isTFile(file)`**：Obsidian 的 TFile 没有 `.type` 属性，禁止用 `file.type === "file"` 判断；统一用 `typeof file.extension === "string"`。旧版本 0.1.1 的快检因这一条整段失效，见〈踩坑记录〉。
 7. **调试日志默认只走控制台**：插件内 `console.info` / `console.warn` / `console.error`，不写 `logs\` 文件；需要写日志文件时另行提出。
-8. **「事件触发」按作者口径指文件自身监控**：作者说的事件触发，指插件直接盯住已打开文件在磁盘上的真实 mtime（文件自身属性、最新编辑时间），发现盘上 mtime 比 Obsidian 内存记录更新就立刻 reconcile；不是 `active-leaf-change`、`file-open` 这类 workspace 界面事件。代码里前者称「文件自身监控触发」，后者称「工作区事件触发」，不混叫。独立 Node 进程在 SMB 上 `fs.watch` 可用，但 Obsidian 的 Electron 进程对网络卷 `fs.watch` 报 `-4094`，所以插件对网络卷走 1 秒 `adapter.stat` 轮询；事件层只在挂得上时启用，挂不上自动降级。
-9. **事件接法与中间态**：`fs.watch` 必须同时接 `change` 和 `rename`；同路径多条事件用 `fileChecking` 与 `filePendingChecks` 合并；整份写回出现 `size=0` 或文件暂时消失时不得立即同步，200ms 后复查、最多 10 次；监听器随打开列表增删；同一路径连续失败两次即熔断切轮询，不再每秒重挂。
+8. **「事件触发」按作者口径指文件自身监控**：指插件直接盯住已打开文件在磁盘上的真实 mtime，盘上比 Obsidian 内存记录新就立刻 reconcile；不是 `active-leaf-change`、`file-open` 这类 workspace 界面事件。代码里前者称「文件自身监控触发」，后者称「工作区事件触发」，不混叫。
+9. **事件接法与兜底**：`fs.watch` 必须同时接 `change` 和 `rename`；同路径多条事件用 `fileChecking` 与 `filePendingChecks` 合并；整份写回出现 `size=0` 或文件暂时消失时不得立即同步，200ms 后复查、最多 10 次；监听器随打开列表增删；同一路径连续失败两次即熔断切轮询，不再每秒重挂。独立 Node 进程在 SMB 上 `fs.watch` 可用，但 Obsidian 的 Electron 进程对网络卷报 `-4094`，所以网络卷必须保留 1 秒 `adapter.stat` 轮询兜底，全库扫描继续保留；事件层只在挂得上时启用，挂不上自动降级。事件层空转、`size=0` 保护从未触发时，整份写回这条路径等于没测过，不许写进核对结论。
 10. **跨机时间**：不要比较两台机器的系统时钟；插件只比较磁盘 mtime 与 Obsidian 本机内存 stat；跨机器测延迟时用文件 mtime 基准或先校时。
-11. **运行环境依赖**：插件是单文件 CommonJS，只用 Obsidian 内置的 Electron/Node 与 Obsidian API，不要求用户另装 Python 或 Node，不调用外部命令行。`fs` / `fs.watch` 来自 Obsidian 内置 Node；不同机器的 Electron 对网络卷支持不同，不能把独立 Node 的测试结论当插件内成立。设置页显示当前同步方式与「无需另装 Python/Node」的说明，轮询兜底启用时弹一次 Notice。
-12. **打开文件监控不得只有事件层**：网络卷或事件失败时必须保留 1 秒 `adapter.stat` 轮询兜底，全库扫描继续保留；事件层空转、`size=0` 保护从未触发时，整份写回这条路径等于没测过，不许写进核对结论。
-13. **隐藏目录默认不同步，纳入要用户手动点名**：`.obsidian`、`.git`、`.tandem-comments` 这类点开头目录一律跳过；只有写进设置项「手动纳入目录」的才例外。理由是跨机版本不一致：一端已重载成新版本插件、另一端还没重启仍在跑旧版本，此时把 `.obsidian/plugins` 纳入同步，旧版本会按旧格式写回 `data.json` 与插件代码，把新版本的数据覆盖掉。插件自己的数据文件通常由插件用 `adapter.read` 直读磁盘，本来就跟盘走，不需要靠同步解决；把数据读进内存缓存的插件（如 `tandem-comments-better` 的 `sourceCache`）要修的是它自己的缓存失效，本插件补不了那一层。
-14. **外部同步后的光标与视角恢复**：reconcile 前必须先 `captureEditorSnapshots` 记下旧文本与选区两端，reconcile 返回时编辑器还没换（更新异步到达）；内容换掉时靠 `editor-change` 事件加定时补查触发恢复。恢复走文字锚点（`locatePositionByText`），选区经 `cm.dispatch` 落位（不滚屏），目标已在视口就不动、不在才 `editor.scrollIntoView(..., true)` 居中。不保存旧 scrollTop、不逐帧钉回。选区两端都定位到才恢复，任一端找不回就维持编辑器现状。
+11. **运行环境依赖**：插件是单文件 CommonJS，只用 Obsidian 内置的 Electron/Node 与 Obsidian API，不要求用户另装 Python 或 Node，不调用外部命令行；不同机器的 Electron 对网络卷支持不同，不能把独立 Node 的测试结论当插件内成立。设置页显示当前同步方式与「无需另装 Python/Node」的说明，轮询兜底启用时弹一次 Notice。
 
 ## 【必须极简】二、功能与设置项简明登记表
 
