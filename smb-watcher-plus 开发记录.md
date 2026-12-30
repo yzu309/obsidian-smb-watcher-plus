@@ -45,7 +45,7 @@ aliases:
 9. **事件接法与中间态**：`fs.watch` 必须同时接 `change` 和 `rename`；同路径多条事件用 `fileChecking` 与 `filePendingChecks` 合并；整份写回出现 `size=0` 或文件暂时消失时不得立即同步，200ms 后复查、最多 10 次；监听器随打开列表增删；同一路径连续失败两次即熔断切轮询，不再每秒重挂。
 10. **跨机时间**：不要比较两台机器的系统时钟；插件只比较磁盘 mtime 与 Obsidian 本机内存 stat；跨机器测延迟时用文件 mtime 基准或先校时。
 11. **运行环境依赖**：插件是单文件 CommonJS，只用 Obsidian 内置的 Electron/Node 与 Obsidian API，不要求用户另装 Python 或 Node，不调用外部命令行。`fs` / `fs.watch` 来自 Obsidian 内置 Node；不同机器的 Electron 对网络卷支持不同，不能把独立 Node 的测试结论当插件内成立。设置页显示当前同步方式与「无需另装 Python/Node」的说明，轮询兜底启用时弹一次 Notice。
-12. **打开文件监控不得只有事件层**：网络卷或事件失败时必须保留 1 秒 `adapter.stat` 轮询兜底，全库扫描继续保留；事件层空转时不能在 `size=0` 保护还没触发的情况下宣称整份写回已验证。
+12. **打开文件监控不得只有事件层**：网络卷或事件失败时必须保留 1 秒 `adapter.stat` 轮询兜底，全库扫描继续保留；事件层空转、`size=0` 保护从未触发时，整份写回这条路径等于没测过，不许写进核对结论。
 13. **隐藏目录默认不同步，纳入要用户手动点名**：`.obsidian`、`.git`、`.tandem-comments` 这类点开头目录一律跳过；只有写进设置项「手动纳入目录」的才例外。理由是跨机版本不一致：一端已重载成新版本插件、另一端还没重启仍在跑旧版本，此时把 `.obsidian/plugins` 纳入同步，旧版本会按旧格式写回 `data.json` 与插件代码，把新版本的数据覆盖掉。插件自己的数据文件通常由插件用 `adapter.read` 直读磁盘，本来就跟盘走，不需要靠同步解决；把数据读进内存缓存的插件（如 `tandem-comments-better` 的 `sourceCache`）要修的是它自己的缓存失效，本插件补不了那一层。
 
 ## 四、结构与代码工作逻辑总览
@@ -231,7 +231,7 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 
 - **v0.5.8** 通知按目录分组排版与状态栏死代码清理
 	- `buildChangeNotice` 重写：原先把全部路径用顿号串成一行、每条都带完整地址，改成标题一行、当前文件一行、其他文件按所在目录分组，目录一行、组内一行一个文件名；新增 `groupPathsByFolder` 与 `formatGroupedPaths`，删掉 `formatPathList` 与 `otherFilesUpdated` 文案，改用 `otherFilesCount`。截断上限为 6 个目录、每目录 6 个文件，超出写「另有 N 个目录、M 个文件」，库根目录单列「（库根目录）」。
-	- 通知文本用 `\n` 换行，实测 Obsidian 的 notice 容器 `white-space: pre-wrap`，换行照原样显示，不需要拼 HTML。
+	- 通知文本用 `\n` 换行；Obsidian 的 notice 容器是 `white-space: pre-wrap`，换行照原样显示，不需要拼 HTML。
 	- 状态栏在 0.5.0 已移除，`statusBarEl` 只剩恒为 `null` 的赋值与五处 `setStatus` 空调用，一并删掉；改成 `recordSync(kind, count)` 记录最近一次同步的来源、条数与时刻，写进设置页说明区，调试日志打开时同步打一行。
 	- 核对：`node --check main.js` 通过；本机重载 0.5.8 后（`plugin:reload` 不重读 `main.js`，要走 `disablePlugin` 再 `enablePlugin`），发 7 条路径的通知，渲染出 13 行分组文本。
 
