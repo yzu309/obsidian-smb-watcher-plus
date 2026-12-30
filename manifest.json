@@ -1,0 +1,9 @@
+{
+  "id": "smb-watcher-plus",
+  "name": "SMB Vault Watcher Plus",
+  "version": "0.5.7",
+  "minAppVersion": "1.5.0",
+  "description": "检测网络盘外部改动，并同步文件树、元数据与已打开标签页。SMB Vault Watcher 本地增强版。",
+  "author": "Jared Moore; local fork",
+  "isDesktopOnly": true
+}

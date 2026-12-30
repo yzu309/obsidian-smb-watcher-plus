@@ -1,0 +1,66 @@
+/* SMB Vault Watcher Plus 设置页左对齐与左右分区 */
+
+.smb-watcher-plus-setting-tab h1,
+.smb-watcher-plus-setting-tab h2,
+.smb-watcher-plus-setting-tab h3,
+.smb-watcher-plus-setting-tab h4 {
+  padding-left: 16px !important;
+  padding-inline-start: 16px !important;
+  margin-left: 0 !important;
+  margin-inline-start: 0 !important;
+}
+
+.smb-watcher-plus-setting-tab .smb-watcher-plus-desc {
+  margin: 8px 0 24px;
+  padding-left: 16px !important;
+  margin-left: 0 !important;
+}
+
+.smb-watcher-plus-setting-tab .smb-watcher-plus-desc p {
+  margin: 0 0 8px 0 !important;
+  font-size: 14px;
+  color: var(--text-normal);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.smb-watcher-plus-setting-tab .setting-item {
+  align-items: center;
+}
+
+.smb-watcher-plus-setting-tab .setting-item-control {
+  flex: 0 0 120px;
+  width: 120px;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+}
+
+.smb-watcher-plus-setting-tab .setting-item-control select {
+  flex: 1 1 0;
+  width: 120px;
+  min-width: 0;
+}
+
+.smb-watcher-plus-setting-tab .setting-item-control input[type="text"] {
+  flex: 0 0 70px;
+  width: 70px;
+  min-width: 0;
+  text-align: left;
+}
+
+.smb-watcher-plus-setting-tab .setting-item-control textarea {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+
+.smb-watcher-plus-setting-tab .smb-watcher-plus-wide-control .setting-item-control {
+  flex: 0 0 260px;
+  width: 260px;
+}
+
+.smb-watcher-plus-setting-tab .setting-item-control .checkbox-container {
+  flex: 0 0 auto;
+}

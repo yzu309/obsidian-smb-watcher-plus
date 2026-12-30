@@ -1,0 +1,4 @@
+data.json
+快照/
+*.log
+node_modules/
