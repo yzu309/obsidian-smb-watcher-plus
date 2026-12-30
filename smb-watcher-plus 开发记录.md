@@ -1,5 +1,5 @@
 ---
-版本号: 0.1.13
+版本号: 0.1.14
 cssclasses:
   - indent
   - none
@@ -153,9 +153,9 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 	- 回滚：改动只动 `main.js` 与 `manifest.json` 两个文件，git 历史里 v0.1.0 原样可取；
 	- 上游建议：已按本改动向原仓库提 issue [#1](https://github.com/moorej2400/obsidian-smb-watcher/issues/1)（REST API 通道发的，MCP 的交互表单在本宿主渲染不出来），附上问题链、TypeScript 修复代码与主窗口边界说明；上游若合入，升级原版前先看该 issue 状态，合入后可弃本地补丁改用官方版。
 
-### 2. 2026-12-30，v0.1.1→v0.2.0：fork 为 SMB Vault Watcher Plus
+### 2. 2026-12-30，v0.1.1→v0.5.7：fork 改造、网络卷轮询与设置页完善
 
-- **v0.2.0** 本地 fork 改造
+- **v0.2.0** fork 为 SMB Vault Watcher Plus
 
 	- 改名：目录 `smb-watcher` 改为 `smb-watcher-plus`，manifest id 改为 `smb-watcher-plus`，显示名改为 **SMB Vault Watcher Plus**，版本 0.2.0；`.gitignore` 白名单与 `community-plugins.json`、`lazy-plugins/data.json` 同步改名并把启动档改为 `instant`；
 	- 重写 `main.js` 为可读单文件 CommonJS，保留原全扫、mass-deletion guard、reconcileFile 探测、状态栏与兜底逻辑；
@@ -167,80 +167,60 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 	- 核对：`node --check main.js` 通过；制造 4 个标签页（含 3 个后台）验证打开列表、模拟内存滞后验证当前 / 其他文件通知、切换中英文设置页、`obsidian reload` 后恢复打开列表；
 	- 回滚：原版 v0.1.1 在 git 历史里，`smb-watcher` 旧目录已撤回，如需回滚按旧目录名还原并把 config 改回旧 id。
 
-### 3. 2026-12-30，v0.2.0→v0.3.0：改为文件系统事件触发
-
-- **v0.3.0**：
+- **v0.3.0** 改为文件系统事件触发
 
 	- 动机：作者口径的「事件触发」是直接盯打开文件的真实磁盘 mtime；豆包在 SMB 上双向验证 `fs.watch` 可用，事件延迟几十毫秒级，可替代 1 秒定时轮询。
 	- 改动：移除 `activeFileIntervalSec` 设置和打开文件定时器；新增 `getVaultFullPath`、`syncFileWatchers`、`watchOneFile`、`closeFileWatcher`、`scheduleFileRetry`、`checkSingleOpenFile`；对每个打开标签页用 Node `fs.watch` 监听真实路径，`change` 和 `rename` 都触发单文件 stat 对比并 reconcile；同路径在途检查合并后续事件；`size=0` 或文件暂时消失时 200ms 后复查、最多 10 次；监听器随打开列表增删；工作区事件保留为补查；60 秒全扫兜底。
 	- 核对：`node --check` 通过；本地打开 4 个标签页挂到 4 个 watcher，追加文件时日志出现 `fs.watch event=change` 与文件监控同步；`adapter.getFullPath` 返回真实路径；SMB 双向数据见〈踩坑记录〉第 4 条。
 	- 回滚：旧 0.2.0 在 git 历史里，回滚时一并恢复 `activeFileIntervalSec` 设置与 1 秒打开文件定时器。
 
-### 4. 2026-12-30，v0.3.0→v0.4.0：网络卷回落 1 秒轮询与事件层熔断
-
-- **v0.4.0**：
+- **v0.4.0** 网络卷回落 1 秒轮询与事件层熔断
 	- 动机：豆包集成测试发现 Obsidian Electron 进程在 SMB UNC 上 `fs.watch` 全部报 `-4094`，0.3.0 的打开文件同步退化到 60 秒全扫，且错误重挂每秒刷屏。
 	- 改动：新增 `isNetworkPath`；`syncFileWatchers` 检测到 UNC 路径直接切 1 秒轮询；`handleWatcherFailure` 对同一路径连续两次失败即熔断并切轮询；新增 `setWatchMode`、`startOpenFilePolling`、`stopOpenFilePolling`；设置页顶部显示当前同步方式与「无需另装 Python/Node」说明，切轮询时弹一次 Notice；`getDebugSnapshot` 增加 `watchMode` 与 `watchModeReason`。
 	- 核对：`node --check main.js` 通过；本机 Obsidian 重载读到 `version 0.4.0 / mode event / watcherCount 4 / pollTimer false`；用 `setWatchMode('polling','test')` 验证切到轮询后 `watcherCount 0 / pollTimer true`，重载恢复 `event`。
 	- 回滚：0.3.0 在 git 历史里；回滚后仍会恢复 SMB 上事件空转与刷屏问题，不建议。
 
-### 5. 2026-12-30，v0.4.0→v0.5.0：设置页精简与通知间隔
-
-- **v0.5.0**：
+- **v0.5.0** 设置页精简与通知间隔
 	- 设置页重排：语言、全库扫描（输入框在左、开关在右）、排除目录、外部改动通知（输入框在左、开关在右）、大批量删除保护、调试日志（输入框在左、开关在右）、运行环境与同步方式；原先顶部那段说明并入全库扫描描述，写明打开文件 1 秒轮询与全库扫描的职责。
 	- 新增 `notifyIntervalSec`（1–60，默认 3）：通知按最小间隔合并，避免连续外部改动反复弹窗；关闭通知时清掉挂起项。
 	- 移除状态栏指示设置与状态栏显示（旧 `showStatusBar` 键忽略）。
 	- 全库扫描失败时弹 Notice；有变动仍弹外部改动通知。
 	- 核对：`node --check` 通过；本机 `obsidian plugin:reload` 读到 `0.5.0`，`settingTab.display()` 无报错，`notifyIntervalSec=3`、`fullScanEnabled=true`、`statusBar=false`，本地盘 `mode=event / watcherCount=4`。
 
-### 6. 2026-12-30，v0.5.0→v0.5.1：设置页说明区与描述校正
-
-- **v0.5.1**：
+- **v0.5.1** 设置页说明区与描述校正
 	- 设置页最前面改成说明区（h2＋多段 description），动态显示运行环境、是否有后台标签页、当前打开文件监控方式；原先「运行环境与同步方式」不再占一个 Setting 行。
 	- 全库扫描描述写明输入框里的秒数就是全库扫描间隔（例如 60 就是每 60 秒扫一次整库），已打开文件由 1 秒轮询负责；通知描述写明全库扫描与打开文件轮询的改动共用合并间隔；精简排除目录、大批量删除保护、调试日志描述。
 	- 大批量删除保护默认值由 25% 改为 9%，本机 `data.json` 同步改为 9。
 	- 核对：`node --check` 通过；本机重载 `0.5.1`，设置页显示无报错，`massDeleteGuardPct=9`。
 
-### 7. 2026-12-30，v0.5.1→v0.5.2：设置页左对齐与左右分区样式
-
-- **v0.5.2**：
+- **v0.5.2** 设置页左对齐与左右分区样式
 	- 新增 `styles.css`；`display()` 给根容器加 `smb-watcher-plus-setting-tab`，说明区用 `smb-watcher-plus-desc`，标题与说明左对齐。
 	- 所有设置项的右侧控件区固定 260px、`justify-content:flex-start`；文本输入框 180px、多行输入框 260px、开关自动宽度，输入框和数值左缘对齐。
 	- 核对：`node --check` 通过；本机重载 `0.5.2`，`h2` 的 `margin-left`、`padding-left` 均为 0，控件区宽度约 260px，`justify-content=flex-start`。
 
-### 8. 2026-12-30，v0.5.2→v0.5.3：左对齐改为对齐卡片文字，短输入框收窄
-
-- **v0.5.3**：
+- **v0.5.3** 左对齐改为对齐卡片文字，短输入框收窄
 	- 标题与说明区左 padding 从 0 改为 16px，与设置项卡片内文字（容器 74px + 卡片内边距 16px）对齐，不再贴到容器最左。
 	- 右侧控件区 `justify-content: space-between`；短数字输入框由 180px 收到 72px，多行输入框保持 260px，开关固定在最右缘。
 	- 核对：本机重载 `0.5.3`，标题与说明左缘等于设置项文字左缘；控件区约 260px，输入框 72px。
 
-### 9. 2026-12-30，v0.5.3→v0.5.4：右侧控件改为弹性拉伸
-
-- **v0.5.4**：
+- **v0.5.4** 右侧控件改为弹性拉伸
 	- 右侧控件区仍固定 260px；`justify-content: flex-start`，输入框 `flex: 1 1 0; width: 100%; min-width: 0` 自动占满剩余宽度，开关 `flex: 0 0 auto`。
 	- 有开关的行输入框较短、开关紧随其后；没有开关的行输入框拉满整个右侧区域，左侧边框对齐、右侧边框也对齐；不再用 `space-between` 制造中间大空档，也不写死 72px。
 	- 核对：本机重载 `0.5.4`，全库扫描行输入框约 206px、外部改动通知行约 206px、大批量删除保护行约 260px，左缘一致。
 
-### 10. 2026-12-30，v0.5.4→v0.5.5：右侧控制区收窄到 120，排除目录单独放宽
-
-- **v0.5.5**：
+- **v0.5.5** 右侧控制区收窄到 120，排除目录单独放宽
 	- 常规设置项右侧控件区缩到 120px；短数字输入框 70px、开关 40px、间距 10px 刚好排满，输入框与开关紧挨；无开关行输入框 70px 左对齐。
 	- 语言下拉框改为占满 120px 控件区。
 	- 排除目录单独在 JS 里给设置行加 `smb-watcher-plus-wide-control`，右侧控件区放宽到 260px，文本域占满；不再强行与普通行左对齐。
 	- 核对：本机重载 `0.5.5`，普通行控件区 120px，短输入框 70px；排除目录控件区 260px。
 
-### 11. 2026-12-30，v0.5.5→v0.5.6：复审收尾与口径对齐
-
-- **v0.5.6**：
+- **v0.5.6** 复审收尾与口径对齐
 	- 全库扫描默认间隔由 15 秒改为 60 秒，与设置说明、交接文档一致。
 	- 轮询模式文案统一为「文件系统事件不可用」；全库扫描说明改为指出已打开标签页由顶部当前监控方式负责（本地盘文件系统事件、网络卷 1 秒轮询），不再写死 1 秒轮询。
 	- `syncFileWatchers` 的网络卷告警改用库挂载根路径，不再带第一个打开文件的完整路径；`watchModeReason` 仍为 `network`。
 	- 核对：`node --check main.js` 通过；本机重载后设置页与 `getDebugSnapshot` 读数正常。
 
-### 12. 2026-12-30，v0.5.6→v0.5.7：全库扫描默认间隔改 30 秒
-
-- **v0.5.7**：
+- **v0.5.7** 全库扫描默认间隔改 30 秒
 	- 全库扫描默认间隔由 60 秒改为 30 秒；`data.json` 当前值同步改为 30；设置说明示例同步改为 30。
 	- 全库扫描机制保持批量采集后差集更新：`crawlVault` 先列目录并并发 `adapter.stat` 汇总盘上清单，`diffSnapshots` 生成 created／modified／deleted 路径数组，`fullScan` 再按清单逐个 `reconcile`；扫描覆盖整库，不单独排除已打开文件。
 	- 核对：`node --check main.js` 通过；重载后 `fullScanIntervalSec` 读到 30。
