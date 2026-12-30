@@ -2,7 +2,7 @@
  * 基于 SMB Vault Watcher 的本地增强版：监控当前打开标签页并同步外部改动。
  * 本地盘优先尝试 fs.watch 事件；网络卷或事件不可用时回落为 1 秒 stat 轮询。
  * 开发记录见同目录《smb-watcher-plus 开发记录.md》。
- * 版本号: 0.5.9
+ * 版本号: 0.6.0
  */
 "use strict";
 
@@ -157,6 +157,155 @@ function isNetworkPath(fullPath) {
 
 function isTFile(file) {
   return !!file && typeof file.extension === "string";
+}
+
+const BLANK_CHAR_RE = /[ \t\n\r\u3000\u200B]/;
+function isBlankChar(c) {
+  return !!c && BLANK_CHAR_RE.test(c);
+}
+
+function offsetToPosition(text, offset) {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  let line = 0;
+  let start = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (text[i] === "\n") {
+      line++;
+      start = i + 1;
+    }
+  }
+  return { line, ch: clamped - start };
+}
+
+/**
+ * 外部同步后按文字找回原来的位置（算法照《文档格式标准化.js》的 locateCursorByText）：
+ * 改前在光标左右取非空白字符做锚，改后在去空白归一化串里找回来，返回 {line, ch} 或 null。
+ * 光标落在空白区（段间空行、行内空格）时，按它在旧空白区里的行段与列，在新空白区还原。
+ */
+function locatePositionByText(oldText, oldPos, newText) {
+  const oldLines = oldText.split("\n");
+  const lineIdx = Math.max(0, Math.min(oldPos.line, oldLines.length - 1));
+  const oldLine = oldLines[lineIdx] || "";
+  const oldCh = Math.max(0, Math.min(oldPos.ch, oldLine.length));
+  let oldOffset = 0;
+  for (let i = 0; i < lineIdx; i++) oldOffset += oldLines[i].length + 1;
+  oldOffset += oldCh;
+
+  let lineLeft = "";
+  for (let i = oldCh - 1; i >= 0 && lineLeft.length < 16; i--) {
+    if (!isBlankChar(oldLine[i])) lineLeft = oldLine[i] + lineLeft;
+  }
+  let lineRight = "";
+  for (let i = oldCh; i < oldLine.length && lineRight.length < 16; i++) {
+    if (!isBlankChar(oldLine[i])) lineRight += oldLine[i];
+  }
+  let left = "";
+  for (let i = oldOffset - 1; i >= 0 && left.length < 16; i--) {
+    if (!isBlankChar(oldText[i])) left = oldText[i] + left;
+  }
+  let right = "";
+  for (let i = oldOffset; i < oldText.length && right.length < 16; i++) {
+    if (!isBlankChar(oldText[i])) right += oldText[i];
+  }
+  if (!lineLeft && !lineRight && !left && !right) return null;
+
+  const normPos = [];
+  let normStr = "";
+  for (let i = 0; i < newText.length; i++) {
+    if (!isBlankChar(newText[i])) {
+      normPos.push(i);
+      normStr += newText[i];
+    }
+  }
+
+  const guessOff = Math.min(oldOffset, newText.length);
+  const findHits = (needle, leftLen) => {
+    const out = [];
+    if (!needle) return out;
+    let p = normStr.indexOf(needle);
+    while (p !== -1) {
+      out.push({
+        pos: leftLen > 0 ? normPos[p + leftLen - 1] + 1 : normPos[p]
+      });
+      p = normStr.indexOf(needle, p + 1);
+    }
+    return out;
+  };
+
+  const attempts = [
+    [lineLeft, lineRight],
+    [lineLeft, ""],
+    ["", lineRight],
+    [lineLeft.slice(-8), ""],
+    ["", lineRight.slice(0, 8)],
+    [left, right],
+    [left, ""],
+    ["", right],
+    [left.slice(-8), ""],
+    ["", right.slice(0, 8)],
+    [left.slice(-4), ""],
+    ["", right.slice(0, 4)]
+  ];
+  let bestCand = null;
+  for (const [l, r] of attempts) {
+    if (!l && !r) continue;
+    const needle = l + r;
+    const hits = findHits(needle, l.length);
+    if (hits.length === 0) continue;
+    let cand = hits[0];
+    if (hits.length > 1) {
+      let bestDist = Infinity;
+      for (const h of hits) {
+        const d = Math.abs(h.pos - guessOff);
+        if (d < bestDist) {
+          bestDist = d;
+          cand = h;
+        }
+      }
+    }
+    const dist = Math.abs(cand.pos - guessOff);
+    if (
+      !bestCand ||
+      needle.length > bestCand.len ||
+      (needle.length === bestCand.len && dist < bestCand.dist)
+    ) {
+      bestCand = { len: needle.length, dist, pos: cand.pos };
+    }
+  }
+  if (!bestCand) return null;
+
+  let targetPos = bestCand.pos;
+  let oldBlankStart = oldOffset;
+  while (oldBlankStart > 0 && isBlankChar(oldText[oldBlankStart - 1])) oldBlankStart--;
+  let oldBlankEnd = oldOffset;
+  while (oldBlankEnd < oldText.length && isBlankChar(oldText[oldBlankEnd])) oldBlankEnd++;
+  if (oldBlankStart < oldBlankEnd) {
+    const oldBlank = oldText.slice(oldBlankStart, oldBlankEnd);
+    const d = oldOffset - oldBlankStart;
+    let seg = 0;
+    let col = 0;
+    for (let i = 0; i < d; i++) {
+      if (oldBlank[i] === "\n") {
+        seg++;
+        col = 0;
+      } else {
+        col++;
+      }
+    }
+    let blankStart = bestCand.pos;
+    while (blankStart > 0 && isBlankChar(newText[blankStart - 1])) blankStart--;
+    let blankEnd = bestCand.pos;
+    while (blankEnd < newText.length && isBlankChar(newText[blankEnd])) blankEnd++;
+    if (blankStart < blankEnd) {
+      const segs = newText.slice(blankStart, blankEnd).split("\n");
+      const segIndex = Math.min(seg, segs.length - 1);
+      const colTarget = Math.min(col, segs[segIndex].length);
+      let pos = blankStart;
+      for (let i = 0; i < segIndex; i++) pos += segs[i].length + 1;
+      targetPos = pos + colTarget;
+    }
+  }
+  return offsetToPosition(newText, targetPos);
 }
 
 async function crawlVault(adapter, isIgnored, concurrency = 8) {
@@ -504,6 +653,8 @@ class SmbWatcherPlusPlugin extends Plugin {
     this.lastNoticeAt = 0;
     this.pendingNoticePaths = new Set();
     this.pendingNoticeTimer = null;
+    this.pendingEditorRestores = new Map();
+    this.editorRestoreTimers = new Map();
     this.isIgnored = (path) =>
       isIgnoredPath(path, this.settings.excludedPaths, this.settings.includedPaths);
   }
@@ -547,6 +698,15 @@ class SmbWatcherPlusPlugin extends Plugin {
     this.registerDomEvent(document, "visibilitychange", () => {
       if (!document.hidden) onWorkspaceEvent("visibilitychange");
     });
+
+    // reconcile 之后编辑器的内容更新是异步到达的：内容真被换掉时会触发 editor-change，
+    // 这里拿它当作「更新已落地」的信号，把同步前记下的光标与视角恢复回去。
+    this.registerEvent(
+      ws.on("editor-change", (editor, info) => {
+        const path = info && info.file && info.file.path;
+        if (path) this.tryRestoreEditorState(path);
+      })
+    );
 
     this.applySettings();
     this.app.workspace.onLayoutReady(() => {
@@ -621,6 +781,11 @@ class SmbWatcherPlusPlugin extends Plugin {
     this.fileRetryTimers.clear();
     for (const timer of this.watcherRetryTimers.values()) window.clearTimeout(timer);
     this.watcherRetryTimers.clear();
+    for (const timers of this.editorRestoreTimers.values()) {
+      for (const timer of timers) window.clearTimeout(timer);
+    }
+    this.editorRestoreTimers.clear();
+    this.pendingEditorRestores.clear();
   }
 
   getLeafFile(leaf) {
@@ -831,6 +996,131 @@ class SmbWatcherPlusPlugin extends Plugin {
     this.fileRetryTimers.set(path, timer);
   }
 
+  captureEditorSnapshots(path) {
+    const entry = this.openFiles.get(path);
+    if (!entry || !Array.isArray(entry.leaves)) return [];
+    const snapshots = [];
+    for (const leaf of entry.leaves) {
+      const view = leaf && leaf.view;
+      const editor = view && view.editor;
+      if (!editor) continue;
+      let oldText = "";
+      try {
+        oldText = editor.getValue();
+      } catch (error) {
+        continue;
+      }
+      const selections =
+        typeof editor.listSelections === "function" ? editor.listSelections() : [];
+      const range = selections[0] || null;
+      const head = range && range.head ? range.head : editor.getCursor();
+      const anchor = range && range.anchor ? range.anchor : head;
+      snapshots.push({
+        leaf,
+        oldText,
+        head: { line: head.line, ch: head.ch },
+        anchor: { line: anchor.line, ch: anchor.ch }
+      });
+    }
+    return snapshots;
+  }
+
+  async reconcileWithCursorRestore(path) {
+    const snapshots = this.captureEditorSnapshots(path);
+    if (snapshots.length > 0) {
+      this.pendingEditorRestores.set(path, { snapshots, at: Date.now() });
+    }
+    try {
+      await this.reconcile(path);
+    } catch (error) {
+      this.clearEditorRestore(path);
+      throw error;
+    }
+    if (snapshots.length > 0) this.scheduleEditorRestoreChecks(path);
+  }
+
+  scheduleEditorRestoreChecks(path) {
+    const previous = this.editorRestoreTimers.get(path);
+    if (previous) for (const timer of previous) window.clearTimeout(timer);
+    const timers = [];
+    for (const delay of [200, 500, 900, 1500, 2500]) {
+      timers.push(window.setTimeout(() => this.tryRestoreEditorState(path), delay));
+    }
+    this.editorRestoreTimers.set(path, timers);
+  }
+
+  clearEditorRestore(path) {
+    this.pendingEditorRestores.delete(path);
+    const timers = this.editorRestoreTimers.get(path);
+    if (timers) {
+      for (const timer of timers) window.clearTimeout(timer);
+      this.editorRestoreTimers.delete(path);
+    }
+  }
+
+  tryRestoreEditorState(path) {
+    const pending = this.pendingEditorRestores.get(path);
+    if (!pending) return;
+    let handled = false;
+    for (const snapshot of pending.snapshots) {
+      const view = snapshot.leaf && snapshot.leaf.view;
+      const editor = view && view.editor;
+      if (!editor) continue;
+      const newText = editor.getValue();
+      if (newText === snapshot.oldText) continue;
+      handled = true;
+      this.restoreEditorSnapshot(path, snapshot, editor, newText);
+    }
+    if (handled || Date.now() - pending.at > 8000) this.clearEditorRestore(path);
+  }
+
+  restoreEditorSnapshot(path, snapshot, editor, newText) {
+    // 选区两端都靠文字锚点找回；哪一端没找到就整条不恢复，维持编辑器现状。
+    const head = locatePositionByText(snapshot.oldText, snapshot.head, newText);
+    const anchor = locatePositionByText(snapshot.oldText, snapshot.anchor, newText);
+    if (!head || !anchor) return;
+    const cm = editor.cm;
+    if (cm) {
+      const doc = cm.state.doc;
+      const toOff = (pos) => {
+        const line = doc.line(Math.max(1, Math.min(pos.line + 1, doc.lines)));
+        return line.from + Math.min(pos.ch, line.length);
+      };
+      const headOff = toOff(head);
+      const anchorOff = toOff(anchor);
+      cm.dispatch({ selection: { anchor: anchorOff, head: headOff } });
+      let visible = false;
+      try {
+        const coords = cm.coordsAtPos(headOff);
+        const rect = cm.scrollDOM.getBoundingClientRect();
+        visible = coords.top >= rect.top && coords.bottom <= rect.bottom;
+      } catch (error) {
+        visible = false;
+      }
+      if (!visible) {
+        try {
+          editor.scrollIntoView({ from: head, to: head }, true);
+        } catch (error) {
+          // 拿不到滚动视图时就不再滚动
+        }
+      }
+    } else {
+      editor.setSelection(anchor, head);
+    }
+    if (this.settings.debugLog) {
+      console.info(
+        `${LOG_PREFIX} 视角恢复: ` +
+          JSON.stringify({
+            path,
+            line: head.line + 1,
+            ch: head.ch,
+            anchorLine: anchor.line + 1,
+            anchorCh: anchor.ch
+          })
+      );
+    }
+  }
+
   async checkSingleOpenFile(path, reason, options = {}) {
     if (!this.reconcile) return;
     if (!this.openFiles.has(path)) return;
@@ -892,7 +1182,7 @@ class SmbWatcherPlusPlugin extends Plugin {
       this.lastDiskSignature.set(path, signature);
       const dirty = entry.leaves.some((leaf) => !!(leaf.view && leaf.view.dirty));
       try {
-        await this.reconcile(path);
+        await this.reconcileWithCursorRestore(path);
       } catch (error) {
         this.lastDiskSignature.delete(path);
         console.error(`${LOG_PREFIX} reconcile failed for ${path}:`, error);
@@ -1039,7 +1329,7 @@ class SmbWatcherPlusPlugin extends Plugin {
 
       const changedPaths = [...diff.created, ...diff.modified, ...diff.deleted];
       for (const path of changedPaths) {
-        await this.reconcile(path);
+        await this.reconcileWithCursorRestore(path);
         if (diff.deleted.includes(path)) {
           this.lastDiskSignature.set(path, "missing");
         } else {
@@ -1140,7 +1430,7 @@ class SmbWatcherPlusPlugin extends Plugin {
 
         const dirty = entry.leaves.some((leaf) => !!(leaf.view && leaf.view.dirty));
         try {
-          await this.reconcile(path);
+          await this.reconcileWithCursorRestore(path);
         } catch (error) {
           this.lastDiskSignature.delete(path);
           console.error(`${LOG_PREFIX} reconcile failed for ${path}:`, error);
