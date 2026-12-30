@@ -2,7 +2,7 @@
  * 基于 SMB Vault Watcher 的本地增强版：监控当前打开标签页并同步外部改动。
  * 本地盘优先尝试 fs.watch 事件；网络卷或事件不可用时回落为 1 秒 stat 轮询。
  * 开发记录见同目录《smb-watcher-plus 开发记录.md》。
- * 版本号: 0.5.7
+ * 版本号: 0.5.9
  */
 "use strict";
 
@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
   fullScanEnabled: true,
   fullScanIntervalSec: 30,
   excludedPaths: [],
+  includedPaths: [],
   notifyOnChanges: true,
   notifyIntervalSec: 3,
   massDeleteGuardPct: 9,
@@ -44,6 +45,9 @@ const UI_TEXT = {
     excludedPaths: "排除目录",
     excludedPathsDesc:
       "全库扫描时跳过的库内相对目录，一行一个；点开头目录（如 .obsidian、.git）始终跳过。",
+    includedPaths: "手动纳入目录",
+    includedPathsDesc:
+      "点开头的目录默认全部跳过，只有写在这里的目录例外，会进全库扫描与对账，一行一个。风险要自己判断：两端跑着不同版本的插件时不要把 .obsidian/plugins 列进来，旧版本会按旧格式写回，把新版本的数据覆盖掉；插件自己的数据文件一般由插件直读磁盘，不需要写在这里。",
     notifyOnChanges: "外部改动通知",
     notifyOnChangesDesc:
       "全库扫描和打开文件轮询的改动共用这个合并间隔，避免连续提示；输入框是两次通知的最小间隔（秒），1–60 秒，右侧开关控制是否通知。",
@@ -59,7 +63,15 @@ const UI_TEXT = {
       "SMB Vault Watcher Plus：大量文件同时消失，已跳过本轮同步，防止网络挂载断开。",
     scanFailed: "SMB Vault Watcher Plus：全库扫描失败，请查看控制台日志。",
     currentFileUpdated: "当前文件已更新：",
-    otherFilesUpdated: "其他文件已更新：",
+    otherFilesCount: (count) => `其他文件已更新（${count} 个）：`,
+    lastSyncLabel: "最近一次同步：",
+    lastSyncNone: "最近一次同步：尚未触发",
+    syncKind: {
+      open: "打开文件",
+      scan: "全库扫描",
+      guard: "删除保护跳过",
+      fail: "扫描失败"
+    },
     listMore: (remaining) => ` 等 ${remaining} 个`
   },
   en: {
@@ -78,6 +90,9 @@ const UI_TEXT = {
     excludedPaths: "Excluded folders",
     excludedPathsDesc:
       "Vault-relative folders to skip during full scans, one per line; dot-folders (.obsidian, .git) are always skipped.",
+    includedPaths: "Manually included folders",
+    includedPathsDesc:
+      "Dot-folders are skipped by default; only the folders listed here become an exception and take part in full scans and reconciliation, one per line. Judge the risk yourself: do not add .obsidian/plugins while the two machines run different plugin versions, because the older version writes its own format back over the newer data. Plugins usually read their own data files straight from disk and do not need to be listed here.",
     notifyOnChanges: "Notify on external changes",
     notifyOnChangesDesc:
       "Full-scan changes and open-file polling changes share this merge interval to avoid repeated notices; the input is the minimum interval between notices in seconds (1–60), toggle on the right enables notifications.",
@@ -94,7 +109,15 @@ const UI_TEXT = {
     scanFailed:
       "SMB Vault Watcher Plus: full vault scan failed; see the console log.",
     currentFileUpdated: "Current file updated: ",
-    otherFilesUpdated: "Other files updated: ",
+    otherFilesCount: (count) => `Other files updated (${count}):`,
+    lastSyncLabel: "Last sync: ",
+    lastSyncNone: "Last sync: not yet",
+    syncKind: {
+      open: "open files",
+      scan: "full scan",
+      guard: "skipped by deletion guard",
+      fail: "scan failed"
+    },
     listMore: (remaining) => ` (+${remaining} more)`
   }
 };
@@ -113,9 +136,12 @@ function getReconciler(adapter) {
   return (path) => Promise.resolve(adapter.reconcileFile.call(adapter, path, path));
 }
 
-function isIgnoredPath(path, excludedPaths) {
+function isIgnoredPath(path, excludedPaths, includedPaths = []) {
+  const inList = (list) =>
+    Array.isArray(list) && list.some((item) => path === item || path.startsWith(item + "/"));
+  if (inList(includedPaths)) return false;
   if (path.split("/").some((part) => part.startsWith("."))) return true;
-  return excludedPaths.some((excluded) => path === excluded || path.startsWith(excluded + "/"));
+  return inList(excludedPaths);
 }
 
 function pathDepth(path) {
@@ -222,24 +248,57 @@ function timeStamp() {
   });
 }
 
-function formatPathList(lang, paths, max = 5) {
-  const shown = paths.slice(0, max).join(lang === "en" ? ", " : "、");
-  const rest = paths.length - max;
-  return rest > 0 ? shown + uiText(lang).listMore(rest) : shown;
+function groupPathsByFolder(lang, paths) {
+  const groups = new Map();
+  for (const path of paths) {
+    const cut = path.lastIndexOf("/");
+    const folder =
+      cut === -1 ? (lang === "en" ? "(vault root)" : "（库根目录）") : path.slice(0, cut);
+    const name = cut === -1 ? path : path.slice(cut + 1);
+    if (!groups.has(folder)) groups.set(folder, []);
+    groups.get(folder).push(name);
+  }
+  return groups;
+}
+
+function formatGroupedPaths(lang, paths, maxFolders = 6, maxFilesPerFolder = 6) {
+  const groups = groupPathsByFolder(lang, paths);
+  const folderNames = [...groups.keys()];
+  const lines = [];
+  let listedFiles = 0;
+  for (const folder of folderNames.slice(0, maxFolders)) {
+    lines.push(`${folder}/`);
+    const names = groups.get(folder);
+    for (const name of names.slice(0, maxFilesPerFolder)) lines.push(`  ${name}`);
+    listedFiles += Math.min(names.length, maxFilesPerFolder);
+    if (names.length > maxFilesPerFolder) {
+      lines.push(`  ${uiText(lang).listMore(names.length - maxFilesPerFolder)}`);
+    }
+  }
+  if (folderNames.length > maxFolders) {
+    const restFolders = folderNames.length - maxFolders;
+    const restFiles = paths.length - listedFiles;
+    lines.push(
+      lang === "en"
+        ? `(+${restFolders} folders, ${restFiles} files)`
+        : `另有 ${restFolders} 个目录、${restFiles} 个文件`
+    );
+  }
+  return lines;
 }
 
 function buildChangeNotice(lang, activePath, changedPaths, extra) {
   const text = uiText(lang);
   const activeChanged = activePath && changedPaths.includes(activePath);
   const otherPaths = changedPaths.filter((path) => path !== activePath);
-  const parts = [];
-  if (activeChanged) parts.push(`${text.currentFileUpdated}${activePath}`);
+  const lines = ["SMB Vault Watcher Plus"];
+  if (activeChanged) lines.push(`${text.currentFileUpdated}${activePath}`);
   if (otherPaths.length > 0) {
-    parts.push(`${text.otherFilesUpdated}${formatPathList(lang, otherPaths)}`);
+    lines.push(text.otherFilesCount(otherPaths.length));
+    lines.push(...formatGroupedPaths(lang, otherPaths));
   }
-  if (extra) parts.push(extra);
-  const prefix = lang === "en" ? ": " : "：";
-  return `SMB Vault Watcher Plus${prefix}${parts.join(lang === "en" ? "; " : "；")}`;
+  if (extra) lines.push(extra);
+  return lines.join("\n");
 }
 
 class SmbWatcherPlusSettingTab extends PluginSettingTab {
@@ -265,6 +324,12 @@ class SmbWatcherPlusSettingTab extends PluginSettingTab {
     descBlock.createEl("p", { text: text.introLine });
     descBlock.createEl("p", { text: text.watchStatusDesc });
     descBlock.createEl("p", { text: `${text.watchModeLabel}${modeText}` });
+    const sync = this.plugin.lastSync;
+    descBlock.createEl("p", {
+      text: sync
+        ? `${text.lastSyncLabel}${text.syncKind[sync.kind] || sync.kind} ${sync.count} · ${sync.at}`
+        : text.lastSyncNone
+    });
 
     new Setting(containerEl)
       .setName(LANGUAGE_SETTING_NAME)
@@ -323,6 +388,23 @@ class SmbWatcherPlusSettingTab extends PluginSettingTab {
           })
       );
     excludedSetting.settingEl.addClass("smb-watcher-plus-wide-control");
+
+    const includedSetting = new Setting(containerEl)
+      .setName(text.includedPaths)
+      .setDesc(text.includedPathsDesc)
+      .addTextArea((input) =>
+        input
+          .setPlaceholder(".tandem-comments")
+          .setValue(this.plugin.settings.includedPaths.join("\n"))
+          .onChange(async (value) => {
+            this.plugin.settings.includedPaths = value
+              .split("\n")
+              .map((line) => line.trim().replace(/^\/+|\/+$/g, ""))
+              .filter((line) => line.length > 0);
+            await this.plugin.saveSettings();
+          })
+      );
+    includedSetting.settingEl.addClass("smb-watcher-plus-wide-control");
 
     new Setting(containerEl)
       .setName(text.notifyOnChanges)
@@ -401,7 +483,7 @@ class SmbWatcherPlusPlugin extends Plugin {
     super(app, manifest);
     this.settings = { ...DEFAULT_SETTINGS };
     this.reconcile = null;
-    this.statusBarEl = null;
+    this.lastSync = null;
     this.fullScanTimer = null;
     this.debugTimer = null;
     this.openFilePollTimer = null;
@@ -423,7 +505,7 @@ class SmbWatcherPlusPlugin extends Plugin {
     this.pendingNoticePaths = new Set();
     this.pendingNoticeTimer = null;
     this.isIgnored = (path) =>
-      isIgnoredPath(path, this.settings.excludedPaths);
+      isIgnoredPath(path, this.settings.excludedPaths, this.settings.includedPaths);
   }
 
   async onload() {
@@ -484,6 +566,8 @@ class SmbWatcherPlusPlugin extends Plugin {
   async loadSettings() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() ?? {}) };
     if (this.settings.language !== "en") this.settings.language = "zh";
+    if (!Array.isArray(this.settings.excludedPaths)) this.settings.excludedPaths = [];
+    if (!Array.isArray(this.settings.includedPaths)) this.settings.includedPaths = [];
   }
 
   async saveSettings() {
@@ -512,10 +596,6 @@ class SmbWatcherPlusPlugin extends Plugin {
       this.registerInterval(this.debugTimer);
     }
 
-    if (this.statusBarEl) {
-      this.statusBarEl.remove();
-      this.statusBarEl = null;
-    }
     this.refreshOpenFiles("apply-settings");
   }
 
@@ -838,7 +918,7 @@ class SmbWatcherPlusPlugin extends Plugin {
         );
       }
       this.notifyChanges([path]);
-      this.setStatus(`SMB+ ✓ 1 synced ${timeStamp()}`);
+      this.recordSync("open", 1);
     } catch (error) {
       console.error(`${LOG_PREFIX} single file check failed for ${path}:`, error);
     } finally {
@@ -945,7 +1025,7 @@ class SmbWatcherPlusPlugin extends Plugin {
           this.settings.massDeleteGuardPct
         )
       ) {
-        this.setStatus("SMB+ ⚠ guard");
+        this.recordSync("guard", 0);
         if (!this.guardTripped) {
           this.guardTripped = true;
           console.warn(
@@ -987,15 +1067,15 @@ class SmbWatcherPlusPlugin extends Plugin {
           );
         }
         this.notifyChanges(changedPaths);
-        this.setStatus(`SMB+ ✓ ${total} synced ${timeStamp()}`);
+        this.recordSync("scan", total);
       } else {
-        this.setStatus(`SMB+ ✓ ${timeStamp()}`);
+        this.recordSync("scan", 0);
       }
       return true;
     } catch (error) {
       console.error(`${LOG_PREFIX} full scan failed:`, error);
       new Notice(uiText(this.settings.language).scanFailed, 10000);
-      this.setStatus("SMB+ ✗");
+      this.recordSync("fail", 0);
       return false;
     } finally {
       this.scanning = false;
@@ -1089,7 +1169,7 @@ class SmbWatcherPlusPlugin extends Plugin {
           );
         }
         this.notifyChanges(paths);
-        this.setStatus(`SMB+ ✓ ${changed.length} synced ${timeStamp()}`);
+        this.recordSync("open", changed.length);
       }
     } catch (error) {
       console.error(`${LOG_PREFIX} open files check failed:`, error);
@@ -1098,8 +1178,18 @@ class SmbWatcherPlusPlugin extends Plugin {
     }
   }
 
-  setStatus(text) {
-    if (this.statusBarEl) this.statusBarEl.setText(text);
+  recordSync(kind, count) {
+    this.lastSync = { kind, count, at: timeStamp() };
+    if (this.settings.debugLog) {
+      const text = uiText(this.settings.language);
+      console.info(
+        `${LOG_PREFIX} 同步完成：${text.syncKind[kind] || kind} ${count} ${this.lastSync.at}`
+      );
+    }
+    const setting = this.app.setting;
+    if (this.settingTab && setting && setting.activeTab && setting.activeTab.id === "smb-watcher-plus") {
+      this.settingTab.display();
+    }
   }
 }
 

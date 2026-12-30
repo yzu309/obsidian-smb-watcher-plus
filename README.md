@@ -24,7 +24,8 @@ SMB Vault Watcher Plus 是 [SMB Vault Watcher](https://github.com/moorej2400/obs
 
 ### 通知与设置
 
-- 外部改动会弹出通知，区分「当前文件已更新」与「其他文件已更新」，连续改动按最小间隔合并。
+- 外部改动会弹出通知：当前文件单独一行，其他文件按所在目录分组，目录一行、组内一行一个文件名；连续改动按最小间隔合并成一条通知。
+- 设置页最前面是说明区，显示运行环境、当前打开文件的监控方式（本地盘文件系统事件、网络卷 1 秒轮询）与最近一次同步的来源、条数和时刻。
 - 设置页支持中文和英文，默认中文。
 - 调试日志开关可以每若干秒在 Obsidian 控制台输出当前打开文件列表和同步详情，不写日志文件。
 
@@ -55,6 +56,7 @@ SMB Vault Watcher Plus 是 [SMB Vault Watcher](https://github.com/moorej2400/obs
 | 全库扫描 | 开启 | 是否启用整库定时扫描 |
 | 全库扫描间隔 | 30 秒 | 范围 5 到 600 秒 |
 | 排除目录 | 空 | 全库扫描跳过的库内相对目录，一行一个；点开头目录始终跳过 |
+| 手动纳入目录 | 空 | 默认所有点开头目录都跳过；只有列在这里的目录例外，会进全库扫描与对账。两端跑不同版本插件时不要把 `.obsidian/plugins` 写进来，旧版本会按旧格式写回、覆盖新数据 |
 | 外部改动通知 | 开启 | 是否弹外部改动通知 |
 | 通知合并间隔 | 3 秒 | 两次通知的最小间隔，范围 1 到 60 秒 |
 | 大批量删除保护 | 9% | 单轮消失文件超过比例时跳过整轮，0 为关闭 |
@@ -69,6 +71,8 @@ SMB Vault Watcher Plus 是 [SMB Vault Watcher](https://github.com/moorej2400/obs
 ## 注意与限制
 
 - `adapter.reconcileFile` 是 Obsidian 的内部接口，插件启动时检测不到会禁用自身并弹出提示；升级 Obsidian 后请确认接口仍然存在。
+- 隐藏目录（`.obsidian`、`.git`、`.tandem-comments` 这类点开头目录）默认不参与同步：Obsidian 的文件树与元数据缓存本来就不收录它们，`reconcileFile` 对它们没有作用对象；更要紧的是两端可能跑着不同版本的插件，一端已重载成新版本、另一端还在用旧版本，此时同步插件目录会让旧版本按旧格式写回，覆盖新版本的数据。确实要同步某个隐藏目录，在设置页「手动纳入目录」里列出来。
+- 把数据读进内存缓存的第三方插件（例如注释插件缓存后不再读盘），外部改动要靠它自己失效缓存，本插件无法代劳。
 - 网络卷是否支持 `fs.watch` 取决于运行 Obsidian 的 Electron/Node 环境；当前在 Windows Obsidian Electron 环境里对 SMB UNC 路径会报 `UNKNOWN:-4094`，因此网络卷走 1 秒轮询。独立 Node 进程的结果不能直接代表插件进程。
 - 悬浮编辑器（如 hover-editor）不属于普通标签页，不保证被打开文件监控覆盖，仍依赖全库扫描兜底。
 - 插件不做内容合并，冲突文件的重新载入和合并由 Obsidian 自己处理。
@@ -76,6 +80,8 @@ SMB Vault Watcher Plus 是 [SMB Vault Watcher](https://github.com/moorej2400/obs
 
 ## 开发
 
-`main.js` 是可读的单文件 CommonJS，直接修改后运行 `node --check main.js` 检查语法；没有 TypeScript 源码与构建步骤。维护细节和历史改动记录见同目录的 `smb-watcher-plus 开发记录.md`。
+`main.js` 是可读的单文件 CommonJS，直接修改后运行 `node --check main.js` 检查语法；没有 TypeScript 源码与构建步骤。
 
-上游项目：[moorej2400/obsidian-smb-watcher](https://github.com/moorej2400/obsidian-smb-watcher)
+同目录的 `smb-watcher-plus 开发记录.md` 是这个 fork 的维护入口：机制、不可违反的底线、踩过的坑和逐版改动都在里面，改插件前先读它。仓库里连同这份记录一起发布，方便接手的人看清现状从哪来。
+
+上游项目：[moorej2400/obsidian-smb-watcher](https://github.com/moorej2400/obsidian-smb-watcher)，作者 Jared Moore，MIT 许可；本 fork 沿用同一许可。

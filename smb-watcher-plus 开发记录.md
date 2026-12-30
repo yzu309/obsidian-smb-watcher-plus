@@ -1,5 +1,5 @@
 ---
-版本号: 0.1.14
+版本号: 0.1.15
 cssclasses:
   - indent
   - none
@@ -37,7 +37,7 @@ aliases:
 1. **单向对账，磁盘是唯一权威，插件不写文件内容**：插件只调用 reconcileFile 把磁盘状态灌进 Obsidian 内存，不写文件、不判断新旧、不做内容合并；磁盘被旧版本写回时它也会照盘同步成旧内容，把回退扩散到各端，防回退靠 git。
 2. **reconcile 判据是 mtime 取整加 size 双项**：只比 mtime 会被网络盘时间粒度骗，只比 size 会漏同长度改动，两项任一不符才动。
 3. **mass-deletion guard**：单轮全扫消失文件占比超 `massDeleteGuardPct`（默认 9%）即整轮跳过，防网络挂载断开被当成「文件全删了」；确认真删用命令「立即扫描整个库（忽略大批量删除保护）」。
-4. **跳过集**：路径任一段以 `.` 开头的目录（`.obsidian`、`.git` 等）与 `excludedPaths` 永不进对账。
+4. **跳过集**：路径任一段以 `.` 开头的目录（`.obsidian`、`.git`、`.tandem-comments` 等）与 `excludedPaths` 永不进对账。Obsidian 的 `adapter.files` 与 `vault.getFiles()` 本来就不收录点开头路径（2026-12-30 本机读数：adapter 信念集 3312 键里隐藏路径 0 条），对隐藏路径调 `reconcileFile` 没有作用对象；插件代码与 `data.json` 更要排除，两台机器跑着不同版本的插件时，把新版本的代码或数据格式同步给还在用旧版本的另一端，只会让旧版本按旧格式写回、把新格式覆盖掉。
 5. **`reconcileFile` 是 Obsidian 内部 API**：onload 时探测不到即自我禁用并 Notice，升级 Obsidian 后先确认该 API 还在。
 6. **文件判断用 `isTFile(file)`**：Obsidian 的 TFile 没有 `.type` 属性，禁止用 `file.type === "file"` 判断；统一用 `typeof file.extension === "string"`。旧版本 0.1.1 的快检因这一条整段失效，见〈踩坑记录〉。
 7. **调试日志默认只走控制台**：插件内 `console.info` / `console.warn` / `console.error`，不写 `logs\` 文件；需要写日志文件时另行提出。
@@ -45,7 +45,8 @@ aliases:
 9. **事件接法与中间态**：`fs.watch` 必须同时接 `change` 和 `rename`；同路径多条事件用 `fileChecking` 与 `filePendingChecks` 合并；整份写回出现 `size=0` 或文件暂时消失时不得立即同步，200ms 后复查、最多 10 次；监听器随打开列表增删；同一路径连续失败两次即熔断切轮询，不再每秒重挂。
 10. **跨机时间**：不要比较两台机器的系统时钟；插件只比较磁盘 mtime 与 Obsidian 本机内存 stat；跨机器测延迟时用文件 mtime 基准或先校时。
 11. **运行环境依赖**：插件是单文件 CommonJS，只用 Obsidian 内置的 Electron/Node 与 Obsidian API，不要求用户另装 Python 或 Node，不调用外部命令行。`fs` / `fs.watch` 来自 Obsidian 内置 Node；不同机器的 Electron 对网络卷支持不同，不能把独立 Node 的测试结论当插件内成立。设置页显示当前同步方式与「无需另装 Python/Node」的说明，轮询兜底启用时弹一次 Notice。
-12. **打开文件监控不得只有事件层**：网络卷或事件失败时必须保留 1 秒 `adapter.stat` 轮询兜底，60 秒全库扫描继续保留；事件层空转时不能在 `size=0` 保护还没触发的情况下宣称整份写回已验证。
+12. **打开文件监控不得只有事件层**：网络卷或事件失败时必须保留 1 秒 `adapter.stat` 轮询兜底，全库扫描继续保留；事件层空转时不能在 `size=0` 保护还没触发的情况下宣称整份写回已验证。
+13. **隐藏目录默认不同步，纳入要用户手动点名**：`.obsidian`、`.git`、`.tandem-comments` 这类点开头目录一律跳过；只有写进设置项「手动纳入目录」的才例外。理由是跨机版本不一致：一端已重载成新版本插件、另一端还没重启仍在跑旧版本，此时把 `.obsidian/plugins` 纳入同步，旧版本会按旧格式写回 `data.json` 与插件代码，把新版本的数据覆盖掉。插件自己的数据文件通常由插件用 `adapter.read` 直读磁盘，本来就跟盘走，不需要靠同步解决；把数据读进内存缓存的插件（如 `tandem-comments-better` 的 `sourceCache`）要修的是它自己的缓存失效，本插件补不了那一层。
 
 ## 四、结构与代码工作逻辑总览
 
@@ -66,8 +67,9 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 | `beliefSnapshot(adapterFiles, isIgnored)` | 从 `adapter.files` 建内存信念 Map |
 | `exceedsDeletionGuard` | mass-deletion guard 判定（已知文件数不足 20 不触发） |
 | `isTFile(file)` | TFile 判断，用 `extension` 字段，不用不存在的 `.type` |
-| `buildChangeNotice(lang, activePath, changedPaths, extra)` | 拼装当前文件 / 其他文件分开的通知文案 |
-| `formatPathList(lang, paths, max)` | 通知路径列表截断与「等 N 个」收尾 |
+| `buildChangeNotice(lang, activePath, changedPaths, extra)` | 拼装通知文案：当前文件一行，其他文件按所在目录分组、组内一行一个文件名 |
+| `groupPathsByFolder(lang, paths)` | 把库内路径拆成「目录 → 文件名」分组，库根目录单列 |
+| `formatGroupedPaths(lang, paths, maxFolders, maxFilesPerFolder)` | 分组后的通知行渲染与截断（目录 6 个、每目录 6 个文件，超出写「另有 N 个目录、M 个文件」） |
 | `SmbWatcherPlusSettingTab.display` | 双语设置页，语言切换后重新渲染 |
 | `SmbWatcherPlusPlugin.getLeafFile(leaf)` | 从 leaf 取 TFile：优先 `view.file`，退回 `getViewState().state.file` |
 | `SmbWatcherPlusPlugin.refreshOpenFiles(reason)` | 刷新内存里的打开文件列表 Map（path → 文件与 leaves），并同步增删文件监听器 |
@@ -85,13 +87,14 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 | `SmbWatcherPlusPlugin.logOpenFiles(reason)` | 调试开关打开时向控制台输出打开文件列表 |
 | `SmbWatcherPlusPlugin.notifyChanges` | 按 `notifyOnChanges` 与 `notifyIntervalSec` 合并弹 Notice |
 | `SmbWatcherPlusPlugin.flushNotice` | 弹出合并后的改动通知并记录上次通知时间 |
+| `SmbWatcherPlugin.recordSync` | 记录最近一次同步的来源、条数与时刻，供设置页说明区显示 |
 | `SmbWatcherPlusPlugin.getBelief()` | 信念来源：优先 `adapter.files`，退回 `getAllLoadedFiles()` 的 stat |
 | `SmbWatcherPlusPlugin.fullScan(overrideGuard)` | 全扫、guard、逐文件 reconcile、通知；失败时弹 Notice |
 | `SmbWatcherPlusPlugin.checkOpenFiles(reason)` | 工作区事件后的补查：遍历全部打开标签页 stat 并 reconcile，通知区分当前文件与其他文件 |
 
 ### 4. 设置项（data.json）
 
-`fullScanEnabled`（默认 true）、`fullScanIntervalSec`（5–600，默认 30）、`excludedPaths`、`notifyOnChanges`（默认 true）、`notifyIntervalSec`（1–60，默认 3）、`massDeleteGuardPct`（0–100，默认 9）、`debugLog`（默认 false）、`debugLogIntervalSec`（1–600，默认 10）、`language`（`zh` 默认 / `en`）。旧的 `activeFileIntervalSec` 与 `showStatusBar` 已移除，旧数据里的残留键会被忽略；事件层不可用时用固定的 1 秒轮询，不设配置项。设置页最前面是说明区，交代运行环境、当前监控方式与后台标签页；全库扫描与通知、调试日志都是输入框在左、开关在右。
+`fullScanEnabled`（默认 true）、`fullScanIntervalSec`（5–600，默认 30）、`excludedPaths`、`includedPaths`（默认空，手动点名要同步的点开头目录）、`notifyOnChanges`（默认 true）、`notifyIntervalSec`（1–60，默认 3）、`massDeleteGuardPct`（0–100，默认 9）、`debugLog`（默认 false）、`debugLogIntervalSec`（1–600，默认 10）、`language`（`zh` 默认 / `en`）。旧的 `activeFileIntervalSec` 与 `showStatusBar` 已移除，旧数据里的残留键会被忽略；事件层不可用时用固定的 1 秒轮询，不设配置项。设置页最前面是说明区，交代运行环境、当前监控方式与最近一次同步；全库扫描与通知、调试日志都是输入框在左、开关在右；排除目录与手动纳入目录各占一行多行输入框。
 
 ## 五、其他事项
 
@@ -101,6 +104,7 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 2. **Obsidian 窗口完全后台时还是依赖计时器的部分可能被 Chromium 节流**：文件事件回调本身由 fs.watch 触发，但 `size=0` 的复查、监听器重挂和 60 秒全扫仍走定时器；窗口重新可见时用 visibilitychange 补一次工作区快检。
 3. **全扫期间文件检查暂停**：`fullScan` 与单文件检查互斥，事件先记入 `filePendingChecks`，全扫结束后立即补查，避免同一路径双重通知。
 4. **网络卷事件层不可用**：Obsidian Electron 进程对 `\\<server>\Obsidian\` 的 `fs.watch` 报 `-4094`，映射盘符后也一样；插件对 UNC 路径直接走 1 秒轮询，并在设置页显示当前模式。`fs.watch` 的 `size=0` 中间态保护只在事件回调路径上有意义，轮询模式下由 `checkOpenFiles` 跳过零字节与缺失态。
+5. **隐藏目录里的插件数据不在本插件职责内**：注释插件 `tandem-comments-better` 把 `.tandem-comments/annotations/` 下的注释读进 `sourceCache`，命中缓存就不再读盘（`loadSource` 首行返回缓存，`_indexDirectory` 跳过已缓存文件）。另一端改了注释数据，本机界面仍是旧内容；本插件对隐藏路径既扫不到、reconcile 也不产生事件，补不了这一层，要修得去注释插件侧按 mtime 失效缓存。
 
 ### 2. 外部依赖机制实录
 
@@ -153,7 +157,7 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 	- 回滚：改动只动 `main.js` 与 `manifest.json` 两个文件，git 历史里 v0.1.0 原样可取；
 	- 上游建议：已按本改动向原仓库提 issue [#1](https://github.com/moorej2400/obsidian-smb-watcher/issues/1)（REST API 通道发的，MCP 的交互表单在本宿主渲染不出来），附上问题链、TypeScript 修复代码与主窗口边界说明；上游若合入，升级原版前先看该 issue 状态，合入后可弃本地补丁改用官方版。
 
-### 2. 2026-12-30，v0.1.1→v0.5.7：fork 改造、网络卷轮询与设置页完善
+### 2. 2026-12-30，v0.1.1→v0.5.9：fork 改造、网络卷轮询与设置页完善
 
 - **v0.2.0** fork 为 SMB Vault Watcher Plus
 
@@ -224,3 +228,15 @@ onload → loadSettings → 探测 `adapter.reconcileFile` → 注册设置页�
 	- 全库扫描默认间隔由 60 秒改为 30 秒；`data.json` 当前值同步改为 30；设置说明示例同步改为 30。
 	- 全库扫描机制保持批量采集后差集更新：`crawlVault` 先列目录并并发 `adapter.stat` 汇总盘上清单，`diffSnapshots` 生成 created／modified／deleted 路径数组，`fullScan` 再按清单逐个 `reconcile`；扫描覆盖整库，不单独排除已打开文件。
 	- 核对：`node --check main.js` 通过；重载后 `fullScanIntervalSec` 读到 30。
+
+- **v0.5.8** 通知按目录分组排版与状态栏死代码清理
+	- `buildChangeNotice` 重写：原先把全部路径用顿号串成一行、每条都带完整地址，改成标题一行、当前文件一行、其他文件按所在目录分组，目录一行、组内一行一个文件名；新增 `groupPathsByFolder` 与 `formatGroupedPaths`，删掉 `formatPathList` 与 `otherFilesUpdated` 文案，改用 `otherFilesCount`。截断上限为 6 个目录、每目录 6 个文件，超出写「另有 N 个目录、M 个文件」，库根目录单列「（库根目录）」。
+	- 通知文本用 `\n` 换行，实测 Obsidian 的 notice 容器 `white-space: pre-wrap`，换行照原样显示，不需要拼 HTML。
+	- 状态栏在 0.5.0 已移除，`statusBarEl` 只剩恒为 `null` 的赋值与五处 `setStatus` 空调用，一并删掉；改成 `recordSync(kind, count)` 记录最近一次同步的来源、条数与时刻，写进设置页说明区，调试日志打开时同步打一行。
+	- 核对：`node --check main.js` 通过；本机重载 0.5.8 后（`plugin:reload` 不重读 `main.js`，要走 `disablePlugin` 再 `enablePlugin`），发 7 条路径的通知，渲染出 13 行分组文本。
+
+- **v0.5.9** 隐藏目录改为可手动纳入
+	- 新增设置项 `includedPaths`（默认空）与设置页「手动纳入目录」多行输入框，控件区同排除目录放宽到 260px；`isIgnoredPath(path, excludedPaths, includedPaths)` 先判纳入名单，命中即不跳过，否则照旧跳过点开头目录与排除目录。
+	- 说明写清两件事：点开头目录默认全部跳过、只有列在这里的才进对账；两端跑不同版本插件时不要把 `.obsidian/plugins` 列进来，否则旧版本按旧格式写回会覆盖新数据。
+	- 依据与场景写进底线第 13 条；注释插件 `sourceCache` 那类内存缓存的失效不归本插件，记进已知问题第 5 条。
+	- 核对：`node --check main.js` 通过；重载后读设置项与说明区渲染正常。
