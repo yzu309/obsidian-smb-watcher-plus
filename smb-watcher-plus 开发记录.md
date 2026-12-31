@@ -1,5 +1,5 @@
 ---
-版本号: 0.1.18
+版本号: 0.1.21
 cssclasses:
   - indent
   - none
@@ -161,7 +161,7 @@ reconcile 前 `captureEditorSnapshots` 记下该文件各打开视图的旧文�
 
 调试通道：先 `obsidian dev:debug on`，必要时 `obsidian dev:console limit=300 | Select-String "smb-watcher-plus"`；在 `obsidian eval` 里读 `app.plugins.plugins['smb-watcher-plus'].getDebugSnapshot()` 与 `plugin.openFiles`。
 
-## 四、配套工具
+## 【必须通读】四、配套工具
 
 当前没有。
 
@@ -211,10 +211,10 @@ reconcile 前 `captureEditorSnapshots` 记下该文件各打开视图的旧文�
 ### 3. 其他说明
 
 - 仓库与备份：本目录在 `D:\Obsidian` git 库的 `.gitignore` 白名单内（`!.obsidian/plugins/smb-watcher-plus/`），历史由提交承担，无 `快照\`；旧的 `smb-watcher` 目录和配置项已撤掉。GitHub 仓库 `https://github.com/yzu309/obsidian-smb-watcher-plus`，发布时同步；上游 `https://github.com/moorej2400/obsidian-smb-watcher`，issue #1 是本地改造建议，issue #2 是上游后续说明。
-- 跨机 SMB 调试：旧电脑的 Obsidian 走 `D:\Obsidian` 本地路径，测不出新电脑走 `\\EIF9\Obsidian` 的 SMB 客户端行为。需要验证新电脑侧时，写一份自足的交接文件让豆包在新电脑操作：按《bobo》〈交接文档〉的必备板块写，必读资料点名《代码编写额外注意事项》〈Obsidian 插件调试〉（含〈调试前必读〉）和本开发记录〈不可违反的底线〉；写清新旧电脑路径、步骤、结果文件、代价与止损。豆包在新电脑操作，波波在旧电脑配合写文件并读共享目录结果。2026-12-30 的 `fs.watch` 验证即用此法。新电脑启动 OpenChamber 很慢，重启一次 OpenChamber 或 Obsidian 可能需要等十几秒，交接步骤里要写明这段等待时间，别把「还没起来」误判成启动失败。
+- 跨机 SMB 调试：旧电脑的 Obsidian 走 `D:\Obsidian` 本地路径，测不出新电脑走 `\\EIF9\Obsidian` 的 SMB 客户端行为。需要验证新电脑侧时，写一份自足的交接文件让豆包在新电脑操作：按《bobo》〈交接文档〉的必备板块写，必读资料点名《代码编写额外注意事项》〈Obsidian 插件调试的 CLI 命令〉（含〈调试前必读〉）和本开发记录〈不可违反的底线〉；写清新旧电脑路径、步骤、结果文件、代价与止损。豆包在新电脑操作，波波在旧电脑配合写文件并读共享目录结果。2026-12-30 的 `fs.watch` 验证即用此法。新电脑启动 OpenChamber 很慢，重启一次 OpenChamber 或 Obsidian 可能需要等十几秒，交接步骤里要写明这段等待时间，别把「还没起来」误判成启动失败。
 - SMB 单进程验证数据（2026-12-30，豆包）：新电脑在 `\\EIF9\Obsidian\` 上对照验证，`fs.watch` 两个方向都能收到事件，旧电脑写盘到新电脑事件到达约几十毫秒，新电脑远程写到旧电脑监听 3–6ms；`fs.watchFile` 500ms 轮询要 38–459ms。一次写入可能吐两三条事件，`rename` 替换也发事件且 watcher 不失效；`Set-Content` 整份写回中途 `fs.watchFile` 会读到 `size=0`，必须延后复查。新电脑系统时钟比旧电脑快 1.22–1.27 秒，跨机延迟比较要用文件 mtime 作基准或先校时。详细数据见 `杂物间\草稿\smb-watcher-test\给豆包的交接-SMB文件监控测试.md`。
 
-## 【极简、往后追加】七、代码变更记录简明登记
+## 【极简、同天合并、往后追加】七、代码变更记录简明登记
 
 ### 1. 2026-12-17，v0.1.0→v0.1.1：快检从活动文件扩为全部打开标签页（原记录留底）
 
